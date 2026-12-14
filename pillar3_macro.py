@@ -55,6 +55,9 @@ FOMC_DATES = [
     dt.date(2026, 1, 28), dt.date(2026, 3, 18), dt.date(2026, 4, 29),
     dt.date(2026, 6, 17), dt.date(2026, 7, 29), dt.date(2026, 9, 16),
     dt.date(2026, 10, 28), dt.date(2026, 12, 9),
+    dt.date(2027, 1, 27), dt.date(2027, 3, 17), dt.date(2027, 4, 28),
+    dt.date(2027, 6, 9), dt.date(2027, 7, 28), dt.date(2027, 9, 15),
+    dt.date(2027, 10, 27), dt.date(2027, 11, 17),
 ]
 
 CREDIT_SPREAD_TRIGGER_BPS = 50      # 1-month widening -> RED
@@ -109,7 +112,8 @@ def _check_fomc_list():
 
 
 def _check_fed_funds_target():
-    obs = _fetch_series("DFEDTARU", limit=10)
+    # Enough history to find the change date even after a long run gap.
+    obs = _fetch_series("DFEDTARU", limit=90)
     if not obs:
         return "WARN: DFEDTARU unavailable this run", "UNKNOWN"
     latest = obs[0]
@@ -122,11 +126,29 @@ def _check_fed_funds_target():
     if prior is None:
         return f"OK: Fed funds target upper bound {latest_val:.2f}% (baseline recorded)", "GREEN"
 
-    if prior["value"] != latest_val:
-        if _is_scheduled(latest_date):
-            return f"OK: Fed funds target changed to {latest_val:.2f}% on {latest_date} (scheduled FOMC date)", "GREEN"
-        return (f"RED: Fed funds target changed to {latest_val:.2f}% on {latest_date} -- "
-                f"NOT a scheduled FOMC date, possible emergency move"), "RED"
+    # Judge each change by the date it took effect, not by the newest
+    # observation, which may be days later.
+    ascending = [(dt.date.fromisoformat(o["date"]), float(o["value"])) for o in reversed(obs)]
+    since = dt.date.fromisoformat(prior["date"])
+    changes = [(day, value) for (_, before), (day, value) in zip(ascending, ascending[1:])
+               if value != before and day > since]
+    if not changes and prior["value"] != latest_val:
+        # Revised history: fall back to the first day of the current value.
+        start = latest_date
+        for day, value in reversed(ascending):
+            if value != latest_val:
+                break
+            start = day
+        changes = [(start, latest_val)]
+
+    if changes:
+        unscheduled = [c for c in changes if not _is_scheduled(c[0])]
+        if unscheduled:
+            day, value = unscheduled[-1]
+            return (f"RED: Fed funds target changed to {value:.2f}% on {day} -- "
+                    f"NOT a scheduled FOMC date, possible emergency move"), "RED"
+        day, value = changes[-1]
+        return f"OK: Fed funds target changed to {value:.2f}% on {day} (scheduled FOMC date)", "GREEN"
 
     return f"OK: Fed funds target unchanged at {latest_val:.2f}%", "GREEN"
 
@@ -196,10 +218,12 @@ def _check_credit_spread():
 
     if delta_1m > CREDIT_SPREAD_TRIGGER_BPS:
         return (f"RED: US HY OAS widened {delta_1m:.0f}bps over ~1 month "
-                f"({prior_1m:.2f}% -> {latest_val:.2f}%), trigger > {CREDIT_SPREAD_TRIGGER_BPS}bps"), "RED"
+                f"({prior_1m:.2f}% -> {latest_val:.2f}%), trigger > {CREDIT_SPREAD_TRIGGER_BPS}bps; "
+                f"{delta_3m:+.0f}bps ~3mo"), "RED"
     if delta_3m > CREDIT_SPREAD_3M_TRIGGER_BPS:
         return (f"YELLOW: US HY OAS widened {delta_3m:.0f}bps over ~3 months "
-                f"({prior_3m:.2f}% -> {latest_val:.2f}%), trigger > {CREDIT_SPREAD_3M_TRIGGER_BPS}bps"), "YELLOW"
+                f"({prior_3m:.2f}% -> {latest_val:.2f}%), trigger > {CREDIT_SPREAD_3M_TRIGGER_BPS}bps; "
+                f"{delta_1m:+.0f}bps ~1mo (RED above {CREDIT_SPREAD_TRIGGER_BPS})"), "YELLOW"
     return (f"OK: US HY OAS {latest_val:.2f}% ({delta_1m:+.0f}bps ~1mo, "
             f"{delta_3m:+.0f}bps ~3mo)"), "GREEN"
 

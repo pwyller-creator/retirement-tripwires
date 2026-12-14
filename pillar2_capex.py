@@ -171,12 +171,18 @@ def _search(cik, phrase, start_date, end_date):
         "startdt": start_date,
         "enddt": end_date,
     }
-    # EDGAR FTS intermittently 500s on cold queries under load; an immediate
-    # retry almost always succeeds, so retry 5xx twice before giving up.
-    for attempt in range(3):
-        resp = requests.get(FULLTEXT_SEARCH_URL, params=params, headers=HEADERS, timeout=20)
-        if resp.status_code >= 500 and attempt < 2:
-            time.sleep(1)
+    # EDGAR FTS intermittently 500s on cold queries under load. 1-second
+    # retries still left the pillar UNKNOWN on many days, so back off longer.
+    for attempt in range(4):
+        try:
+            resp = requests.get(FULLTEXT_SEARCH_URL, params=params, headers=HEADERS, timeout=20)
+        except (requests.ConnectionError, requests.Timeout):
+            if attempt < 3:
+                time.sleep(2 ** attempt * 2)
+                continue
+            raise
+        if resp.status_code >= 500 and attempt < 3:
+            time.sleep(2 ** attempt * 2)
             continue
         resp.raise_for_status()
         return resp.json().get("hits", {}).get("hits", [])
